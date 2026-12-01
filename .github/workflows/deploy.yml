@@ -1,0 +1,79 @@
+name: Build and Deploy Unified Prolog Explorer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout script repository
+        uses: actions/checkout@v5
+
+      - name: Fetch core "genes" of SWI-Prolog, Scryer Prolog, and GNU Prolog
+        run: |
+          set -euo pipefail
+          git config --global advice.detachedHead false
+          mkdir -p /tmp/repos
+
+          SWI_URL="https://github.com/SWI-Prolog/swipl-devel.git"
+          SCRYER_URL="https://github.com/mthom/scryer-prolog.git"
+          GPROLOG_URL="https://github.com/didoudiaz/gprolog.git"
+
+          # 1. SWI-Prolog (sliced to /src/ and /boot/)
+          SWI_V5=$(git ls-remote --tags --refs "$SWI_URL" 'refs/tags/V5.6.*' | awk -F/ '{print $3}' | sort -V | tail -n 1 || true)
+          SWI_V7=$(git ls-remote --tags --refs "$SWI_URL" 'refs/tags/V7.2.*' | awk -F/ '{print $3}' | sort -V | tail -n 1 || true)
+          SWI_V8=$(git ls-remote --tags --refs "$SWI_URL" 'refs/tags/V8.0.*' | awk -F/ '{print $3}' | sort -V | tail -n 1 || true)
+          SWI_LATEST=$(
+            git ls-remote --tags --refs "$SWI_URL" 'refs/tags/V[0-9]*' \
+              | awk -F/ '{print $3}' \
+              | grep -E '^V[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V \
+              | tail -n 1 || true
+          )
+
+          for PAIR in "$SWI_V5:swipl-v5.6" "$SWI_V7:swipl-v7.2" "$SWI_V8:swipl-v8.0" "$SWI_LATEST:swipl-latest"; do
+            SRC_TAG="${PAIR%%:*}"
+            DST_DIR="${PAIR##*:}"
+            if [ -n "$SRC_TAG" ]; then
+              echo "Cloning SWI-Prolog $SRC_TAG -> $DST_DIR"
+              git clone --depth 1 --filter=blob:none --sparse --branch "$SRC_TAG" "$SWI_URL" "/tmp/repos/$DST_DIR"
+              git -C "/tmp/repos/$DST_DIR" sparse-checkout set --no-cone /src/ /boot/
+            fi
+          done
+
+          # 2. Scryer Prolog (Rust textbook WAM)
+          SCRYER_V08=$(git ls-remote --tags --refs "$SCRYER_URL" 'refs/tags/v0.8.*' | awk -F/ '{print $3}' | sort -V | tail -n 1 || true)
+          if [ -n "$SCRYER_V08" ]; then
+            echo "Cloning Scryer Prolog $SCRYER_V08 -> scryer-v0.8"
+            git clone --depth 1 --filter=blob:none --sparse --branch "$SCRYER_V08" "$SCRYER_URL" /tmp/repos/scryer-v0.8
+            git -C /tmp/repos/scryer-v0.8 sparse-checkout set --no-cone /src/machine/ /src/parser/
+          fi
+
+          echo "Cloning Scryer Prolog latest -> scryer-latest"
+          git clone --depth 1 --filter=blob:none --sparse "$SCRYER_URL" /tmp/repos/scryer-latest
+          git -C /tmp/repos/scryer-latest sparse-checkout set --no-cone /src/machine/ /src/parser/
+
+          # 3. GNU Prolog
+          echo "Cloning GNU Prolog latest -> gprolog-latest"
+          git clone --depth 1 --filter=blob:none --sparse "$GPROLOG_URL" /tmp/repos/gprolog-latest
+          git -C /tmp/repos/gprolog-latest sparse-checkout set --no-cone /src/
+
+      - name: Generate Multi-Engine Clickable HTML
+        run: |
+          python3 build_html.py /tmp/repos /tmp/site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: /tmp/site
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
